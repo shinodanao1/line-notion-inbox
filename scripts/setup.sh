@@ -1,5 +1,5 @@
 #!/bin/bash
-# line-notion-inbox の初回設定をまとめて行う。何度流しても大丈夫（できているところは飛ばす）。
+# line-notion-inbox の初回設定をまとめて行う。途中で止まった場合は README の「途中から再開」を確認する。
 #
 #   1. Cloudflare にログイン
 #   2. KV（失敗分の預け場所）と Notion のデータベースを作り、wrangler.jsonc を書く
@@ -64,10 +64,19 @@ NOTION_TOKEN_VALUE=""
 if [ -f wrangler.jsonc ]; then
   ok "wrangler.jsonc はもうあるので、そのまま使います"
 else
-  kv_out="$(npx wrangler kv namespace create PENDING 2>&1)" || { echo "$kv_out"; die "KV を作れませんでした"; }
-  kv_id="$(printf '%s' "$kv_out" | grep -oE '"?id"?[:=] *"[0-9a-f]{32}"' | grep -oE '[0-9a-f]{32}' | head -1 || true)"
-  [ -n "$kv_id" ] || { echo "$kv_out"; die "KV の ID が読み取れませんでした"; }
-  ok "KV を作りました"
+  kv_id="${SETUP_KV_NAMESPACE_ID:-}"
+  if [ -n "$kv_id" ]; then
+    [[ "$kv_id" =~ ^[0-9a-f]{32}$ ]] || die "SETUP_KV_NAMESPACE_ID は小文字の16進数32桁で指定してください"
+    ok "指定された初回設定用の KV を使います"
+  else
+    kv_out="$(npx wrangler kv namespace create PENDING 2>&1)" || {
+      echo "$kv_out"
+      die "KV を作れませんでした。初回設定で既に作った KV がある場合は README の「途中から再開」を確認してください"
+    }
+    kv_id="$(printf '%s' "$kv_out" | grep -oE '"?id"?[[:blank:]]*[:=][[:blank:]]*"[0-9a-f]{32}"' | grep -oE '[0-9a-f]{32}' | head -1 || true)"
+    [ -n "$kv_id" ] || { echo "$kv_out"; die "KV の ID が読み取れませんでした"; }
+    ok "KV を作りました（ID: ${kv_id}）"
+  fi
 
   echo "  Notion で、データベースを置くページを開き「…」→「接続」でインテグレーションをつないでおいてください"
   read -r -p "  → そのページの URL を貼って Enter: " page_url

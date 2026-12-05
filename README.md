@@ -119,6 +119,18 @@ npm install
 
 初めての Cloudflare アカウントで workers.dev の名前を聞かれて止まったときは、一度だけ `npx wrangler deploy` を手で流して名前を決め、スクリプトをもう一度流す。
 
+### 途中から再開
+
+`wrangler.jsonc` ができた後は、同じフォルダで `./scripts/setup.sh` をもう一度流すとその設定を使う。
+
+KV を作った後に Notion の接続エラーなどで止まり、まだ `wrangler.jsonc` がない場合は、初回設定で作った KV の ID を使って再開できる。スクリプトが表示した ID を使うか、同じ Cloudflare アカウントで `npx wrangler kv namespace list` を開いて確認する。
+
+```bash
+SETUP_KV_NAMESPACE_ID=<初回設定で作ったKVのID> ./scripts/setup.sh
+```
+
+`<初回設定で作ったKVのID>` は実際の小文字16進数32桁に置き換える。別の Worker が使っている KV は指定しない。Notion 側にも受信箱が作成済みの場合は、下の手動設定で既存のデータベース ID と KV ID を `wrangler.jsonc` に入れてから再開する。
+
 ### ■ 4. LINE に Webhook をつなぐ
 
 1. LINE Developers →「Messaging API設定」→ Webhook URL に `https://line-notion-inbox.<あなたの名前>.workers.dev/webhook` を貼り、「検証」で成功を見る
