@@ -22,4 +22,4 @@ LINE に送ったメモとリンク先の本文を、Notion の受信箱デー�
 
 ## 検査
 - `npm run check`（型と単体テスト）
-- push の前: `gitleaks git . --redact`（秘密が混ざっていないか）
+- push の前: `gitleaks git . --redact`（秘密が混ざっていないか）。CI（`.github/workflows/check.yml`）も PR ごとに同じことを確かめる
