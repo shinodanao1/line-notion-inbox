@@ -1,1 +1,4 @@
-scripts/create-notion-db.mjs text eol=lf
+# Windows で取り出しても、実行するスクリプトの改行を LF に保つ
+# （CRLF だと node のシェバン付き .mjs は Vitest で、.sh は bash で失敗する）
+*.sh text eol=lf
+*.mjs text eol=lf
