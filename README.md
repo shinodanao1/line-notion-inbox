@@ -105,6 +105,7 @@ URL: https://x.com/someone/status/123
 ### ■ 3. スクリプトを流す
 
 ```bash
+git clone https://github.com/shinodanao1/line-notion-inbox.git
 cd line-notion-inbox
 npm install
 ./scripts/setup.sh
@@ -139,7 +140,7 @@ SETUP_KV_NAMESPACE_ID=<初回設定で作ったKVのID> ./scripts/setup.sh
 
 この「応答メッセージ」をオフにしても、Worker からの失敗の知らせは届く。知らせは Worker が Messaging API で送る返信で、定型文の自動応答とは別の仕組み。
 
-スマホから URL を含むメモと画像を1枚送り、Notion に2件入れば完了。
+スマホから URL を含むメモと画像を1枚送り、Notion に2件入れば完了。ローカルの型・テスト・プライバシー検査を確かめたい場合は `npm run check` を実行する。
 
 ### ■ 手で設定する場合
 
