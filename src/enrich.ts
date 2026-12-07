@@ -165,6 +165,15 @@ type GetOptions = {
   budget?: () => boolean;
 };
 
+/** 内部・ループバック・リテラル IP・単一ラベルのホストを拒否する（URL が数値表記を正規化した後のホスト名で見る） */
+function internalHost(host: string): boolean {
+  const h = host.toLowerCase();
+  if (h.startsWith("[")) return true; // IPv6 リテラルは全部拒否（::1・fc00::/7・fe80::/10・::ffff:… など）
+  if (/^[\d.]+$/.test(h)) return true; // IPv4 リテラル（URL が 0x7f.1 などを a.b.c.d に直した後）は全部拒否
+  if (!h.includes(".")) return true; // localhost・単一ラベル
+  return /\.(local|localhost|internal|lan|home|corp|intranet|arpa)$/.test(h);
+}
+
 /** 外に送ってよい形にした URL を返す。だめなら例外 */
 export function outboundUrl(url: string): string {
   const u = new URL(url);
@@ -172,6 +181,8 @@ export function outboundUrl(url: string): string {
   if (u.username || u.password) throw new Error("credentials in url");
   const host = u.hostname.replace(/\.+$/, ""); // 末尾のドット（api.notion.com.）でも同じ先として判定する
   if (PRIVATE_HOSTS.test(host)) throw new Error("blocked host");
+  if (internalHost(host)) throw new Error("internal host");
+  if (u.port && u.port !== "80" && u.port !== "443") throw new Error("blocked port");
   for (const k of [...u.searchParams.keys()]) if (SENSITIVE_PARAM.test(k)) u.searchParams.delete(k);
   u.hash = "";
   if (hidesSecret(u.pathname + u.search)) throw new Error("credentials in url");

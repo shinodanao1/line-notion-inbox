@@ -9,7 +9,10 @@ export default {
     if (url.pathname !== "/webhook") return new Response("Not Found", { status: 404 });
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
 
+    // LINE の Webhook は数 KB。署名を確かめる前に巨大な本文を読まない
+    if (Number(request.headers.get("content-length") ?? 0) > 1024 * 1024) return new Response("Payload Too Large", { status: 413 });
     const raw = await request.text();
+    if (raw.length > 1024 * 1024) return new Response("Payload Too Large", { status: 413 });
     const ok = await verifySignature(raw, request.headers.get("x-line-signature"), env.LINE_CHANNEL_SECRET);
     if (!ok) return new Response("Unauthorized", { status: 401 });
 

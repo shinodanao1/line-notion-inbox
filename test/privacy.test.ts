@@ -303,3 +303,32 @@ describe("実際の動き: 外のサイトへ出るのは URL だけ", () => {
     for (const o of external(out)) expect(o.url + o.body + o.headers).not.toContain(SECRET_TEXT);
   });
 });
+
+describe("SSRF guard (H-1)", () => {
+  const bad = [
+    "http://localhost/", "http://127.0.0.1/", "http://127.1/", "http://0x7f.1/", "http://2130706433/",
+    "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://169.254.169.254/latest/meta-data", "http://10.0.0.1/",
+    "http://192.168.1.1/", "http://172.16.0.1/", "http://foo.internal/", "http://printer.local/", "http://intranet/",
+    "https://example.com:22/", "https://example.com:8443/", "ftp://example.com/",
+  ];
+  for (const u of bad) it(`rejects ${u}`, () => expect(() => outboundUrl(u)).toThrow());
+  it("allows normal public URLs and default ports", () => {
+    expect(outboundUrl("https://example.com/a")).toBe("https://example.com/a");
+    expect(outboundUrl("https://example.com:443/a")).toBe("https://example.com/a");
+    expect(outboundUrl("http://example.com:80/a")).toBe("http://example.com/a");
+  });
+  it("re-validates redirect targets", async () => {
+    const calls: string[] = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (u: string) => {
+      calls.push(String(u));
+      return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } });
+    }) as unknown as typeof fetch;
+    try {
+      await expect(get("https://example.com/")).rejects.toThrow();
+      expect(calls).toEqual(["https://example.com/"]);
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
+});

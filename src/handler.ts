@@ -127,8 +127,8 @@ export async function toEntry(ev: LineEvent, env: Env, budget = new Budget()): P
         entry.url = m.contentProvider.originalContentUrl;
         return entry;
       }
-      const content = await getContent(env.LINE_CHANNEL_ACCESS_TOKEN, m.id, budget.take);
-      if (content.body.byteLength > MAX_UPLOAD) {
+      const content = await getContent(env.LINE_CHANNEL_ACCESS_TOKEN, m.id, budget.take, MAX_UPLOAD);
+      if (content.tooLarge || content.body.byteLength > MAX_UPLOAD) {
         entry.text = "（5MB を超えたので、ファイルは保存していません）";
         return entry;
       }

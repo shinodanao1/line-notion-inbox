@@ -242,6 +242,16 @@ npm run dev        # ローカルで動かす（.dev.vars.example を .dev.vars 
 - すぐ止める: LINE Developers で「Webhookの利用」をオフ
 - 消す: `npx wrangler delete`（KV は `npx wrangler kv namespace delete --binding PENDING`）
 
+## 方針・カスタマイズについて
+
+このリポジトリは、**安全でシンプルな最小構成**（LINE → Notion の受信箱）だけを提供します。
+
+- 機能は増やしません。重複 URL の検知、独自のメタ情報の抽出、細かい設定オプションなどは入れない方針です
+- 用途に合わせた拡張・カスタマイズは、各自でフォークして編集して使ってください
+- 守るもの（署名の検証・送信先の制限・内部アドレスへの接続拒否・ログに中身を出さない）は、フォークしても外さないでください。`npm run check` がその一部を確かめます
+- リンク先の取得は、内部アドレス（localhost・プライベート IP・リンクローカル・`*.internal` など）と 80/443 以外のポートを拒否します
+- 脆弱性は公開の Issue に書かず、GitHub の Private vulnerability reporting で知らせてください
+
 ## ライセンス
 ---
 

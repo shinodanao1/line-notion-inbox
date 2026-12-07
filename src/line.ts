@@ -61,16 +61,19 @@ async function send(token: string, kind: "reply" | "push", body: unknown, budget
   }
 }
 
-export type LineContent = { body: ArrayBuffer; contentType: string };
+export type LineContent = { body: ArrayBuffer; contentType: string; tooLarge?: boolean };
 
 /** 画像・ファイルの中身を取る。LINE 側は一定期間で消すので、受け取ったらすぐ呼ぶ */
-export async function getContent(token: string, messageId: string, budget?: Take): Promise<LineContent> {
+export async function getContent(token: string, messageId: string, budget?: Take, maxBytes = Infinity): Promise<LineContent> {
   const res = await fetchRetry(`https://api-data.line.me/v2/bot/message/${encodeURIComponent(messageId)}/content`, {
     headers: { Authorization: `Bearer ${token}` },
   }, { budget });
   if (!res.ok) throw new Error(`line content ${res.status}`);
-  return {
-    body: await res.arrayBuffer(),
-    contentType: res.headers.get("content-type") ?? "application/octet-stream",
-  };
+  const contentType = res.headers.get("content-type") ?? "application/octet-stream";
+  // 上限を超えると分かったら、本文を読まずに断る（メモリ・CPU を使わない）
+  if (Number(res.headers.get("content-length") ?? 0) > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    return { body: new ArrayBuffer(0), contentType, tooLarge: true };
+  }
+  return { body: await res.arrayBuffer(), contentType };
 }
