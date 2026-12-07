@@ -40,3 +40,16 @@ describe("Notion のデータベースの形", () => {
     expect(pageIdFrom("not a url")).toBeUndefined();
   });
 });
+
+describe("100-block limit (M-1)", () => {
+  it("never exceeds 100 blocks and leaves a visible notice when truncating", () => {
+    const links = Array.from({ length: 5 }, (_, i) => ({ url: `https://e.com/${i}`, source: "Web" as const, title: "t", text: "x".repeat(2000 * 30) }));
+    const page = buildPage("db", { kind: "テキスト", title: "t", text: "m", receivedAt: "2026-01-01T00:00:00Z", eventId: "e", links } as never) as { children: { paragraph?: { rich_text: { text: { content: string } }[] } }[] };
+    expect(page.children).toHaveLength(100);
+    expect(page.children[99]?.paragraph?.rich_text[0]?.text.content).toContain("上限");
+  });
+  it("leaves small pages untouched", () => {
+    const page = buildPage("db", { kind: "テキスト", title: "t", text: "m", receivedAt: "2026-01-01T00:00:00Z", eventId: "e" } as never) as { children: unknown[] };
+    expect(page.children).toHaveLength(1);
+  });
+});

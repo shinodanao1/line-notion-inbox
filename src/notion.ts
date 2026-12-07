@@ -72,6 +72,8 @@ export function chunks(text: string, size = 2000): string[] {
   return out;
 }
 
+const MAX_BLOCKS = 100;
+
 export function buildPage(databaseId: string, e: InboxEntry): unknown {
   const properties: Record<string, unknown> = {
     タイトル: { title: [{ text: { content: e.title.slice(0, 100) } }] },
@@ -101,7 +103,12 @@ export function buildPage(databaseId: string, e: InboxEntry): unknown {
     links.forEach((l, i) => children.push(...linkBlocks(l, i + 1)));
   }
 
-  return { parent: { database_id: databaseId }, properties, children: children.slice(0, 100) };
+  // Notion は1回に100ブロックまで。超えたら黙って切らず、最後に注記を残す
+  if (children.length > MAX_BLOCKS) {
+    children.length = MAX_BLOCKS - 1;
+    children.push(block("paragraph", "（Notion の1ページあたりの上限を超えたため、これ以降は保存していません）"));
+  }
+  return { parent: { database_id: databaseId }, properties, children };
 }
 
 function block(type: "paragraph" | "quote", text: string): unknown {
