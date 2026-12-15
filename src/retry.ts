@@ -43,7 +43,7 @@ async function fetchAllowed(url: string, init: RequestInit, take?: () => boolean
 export async function fetchRetry(
   url: string,
   init: RequestInit = {},
-  opts: { tries?: number; baseMs?: number; budget?: () => boolean } = {},
+  opts: { tries?: number; baseMs?: number; budget?: () => boolean; retryStatus?: (status: number) => boolean } = {},
 ): Promise<Response> {
   assertAllowed(url);
   const tries = opts.tries ?? 3;
@@ -52,7 +52,7 @@ export async function fetchRetry(
   for (let i = 0; i < tries; i++) {
     try {
       const res = await fetchAllowed(url, init, opts.budget);
-      if (!RETRYABLE(res.status) || i === tries - 1) return res;
+      if (!(opts.retryStatus ?? RETRYABLE)(res.status) || i === tries - 1) return res;
       const after = Number(res.headers.get("retry-after"));
       await sleep(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 3000, baseMs * 6) : baseMs * 3 ** i);
     } catch (err) {

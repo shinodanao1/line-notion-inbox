@@ -346,7 +346,8 @@ async function getWeb(url: string, o: EnrichOptions): Promise<LinkInfo> {
   const desc = m["og:description"] ?? m["twitter:description"] ?? m.description;
   const body = bodyText(html);
   // 本文がそれなりにあれば本文、無ければ（JavaScript で描くページなど）説明文
-  const text = body.length >= 200 ? body : desc;
+  // 説明のない短い記事も、読み取れた本文は残す。
+  const text = body.length >= 200 ? body : desc?.trim() || body;
   if (!title && !text) return { url, source: "Web", error: "タイトルも本文も無い（ログインが要るページなど）" };
   return {
     url,

@@ -174,6 +174,25 @@ describe("Worker の入口", () => {
     ]);
   });
 
+  it.each([
+    ["", "短い記事の本文"],
+    ['<meta name="description" content="   ">', "短い記事の本文"],
+    ['<meta name="description" content="記事の説明">', "記事の説明"],
+  ])("短い記事は説明がないときも本文を保存する: %s", async (meta, expected) => {
+    const html = `<html><head>${meta}</head><body><article>短い記事の本文</article></body></html>`;
+    const calls = mockFetch(notionOk, () => new Response(html, { headers: { "content-type": "text/html" } }));
+    const { ctx: c, tasks } = ctx();
+    const res = await worker.fetch(await post(JSON.stringify({ events: [textEvent()] })), makeEnv(), c);
+    expect(res.status).toBe(200);
+    await Promise.all(tasks);
+    const page = calls.find((call) => call.url.endsWith("/pages"))?.body;
+    expect(page).toMatchObject({
+      children: expect.arrayContaining([expect.objectContaining({
+        quote: { rich_text: [{ type: "text", text: { content: expected } }] },
+      })]),
+    });
+  });
+
   it("疎通確認（events が空）は 200 で何もしない", async () => {
     const calls = mockFetch(() => json({}));
     const { ctx: c, tasks } = ctx();
@@ -307,6 +326,100 @@ describe("定期のやり直し", () => {
     const { replyToken: _r, ...event } = textEvent({ webhookEventId: id });
     env.kv.m.set(`pending:${id}`, JSON.stringify({ event, firstFailedAt, attempts: 1, notified }));
   };
+
+  it("通知が必要な回も、試行回数と通知済みを同じキーに1回だけ書く", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const put = vi.spyOn(env.kv, "put");
+    const calls = mockFetch((url) => url.includes("notion") ? json({}, 401) : json({}));
+    const tasks: Promise<unknown>[] = [];
+    await worker.scheduled({} as ScheduledController, env, {
+      waitUntil: (p: Promise<unknown>) => tasks.push(p),
+    } as unknown as ExecutionContext);
+    await Promise.all(tasks);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(env.kv.m.get("pending:old")!)).toMatchObject({ attempts: 2, notified: true });
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+    await retryPending(env, now + 1800_000);
+    expect(calls.filter((c) => c.url.endsWith("/push"))).toHaveLength(1);
+  });
+
+  it("受理後に通信が切れたプッシュは同じキーで再試行し、受理済み409ならそこで止める", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/push")) return json({}, 401);
+      keys.push(new Headers(init.headers).get("X-Line-Retry-Key"));
+      if (keys.length === 1) throw new TypeError("network");
+      return new Response(null, { status: 409, headers: { "x-line-accepted-request-id": "accepted" } });
+    });
+    await retryPending(env, now);
+    await retryPending(env, now + 1800_000);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    expect(keys[1]).toBe(keys[0]);
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+  });
+
+  it("受理の証拠のない409や429では通知済みにしない。同じ対象だけ次回も同じキーを使う", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/push")) return json({}, 401);
+      keys.push(new Headers(init.headers).get("X-Line-Retry-Key"));
+      return json({}, [409, 429, 200][keys.length - 1]);
+    });
+    await retryPending(env, now);
+    expect(env.kv.meta.get("pending:old")).not.toHaveProperty("n");
+    await retryPending(env, now + 1800_000);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    pending(env, "another", now - 26 * 3600_000);
+    await retryPending(env, now + 3600_000);
+    expect(keys).toHaveLength(3);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+  });
+
+  it("プッシュ成功後のKV障害でも次回は同じキー。500の再送も同じキーを使う", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/push")) return json({}, 401);
+      keys.push(new Headers(init.headers).get("X-Line-Retry-Key"));
+      if (keys.length === 1) return json({}, 500);
+      if (keys.length === 2) return json({});
+      return new Response(null, { status: 409, headers: { "x-line-accepted-request-id": "accepted" } });
+    });
+    env.kv.failPut = true;
+    await retryPending(env, now);
+    env.kv.failPut = false;
+    await retryPending(env, now + 1800_000);
+    await retryPending(env, now + 3600_000);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBeTruthy();
+    expect(new Set(keys).size).toBe(1);
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+  });
+
+  it("応答メッセージにはプッシュ専用のキーを付けない", async () => {
+    const headers: Headers[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/reply")) return json({}, 401);
+      headers.push(new Headers(init.headers));
+      return json({});
+    });
+    await handleEvent(textEvent(), makeEnv());
+    expect(headers).toHaveLength(1);
+    expect(headers[0]?.has("X-Line-Retry-Key")).toBe(false);
+  });
 
   it("入れば KV から消す。知らせは送らない", async () => {
     const calls = mockFetch(notionOk);

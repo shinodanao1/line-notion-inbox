@@ -41,18 +41,31 @@ export async function reply(token: string, replyToken: string, text: string, bud
   return send(token, "reply", { replyToken, messages: [{ type: "text", text }] }, budget);
 }
 
-/** プッシュ（月の無料通数に数える）。定期のやり直しが続けて失敗したときだけ使う */
-export async function push(token: string, to: string, text: string, budget?: Take): Promise<boolean> {
-  return send(token, "push", { to, messages: [{ type: "text", text }] }, budget);
+/** プッシュ（月の無料通数に数える）。同じ対象の再試行は、次の cron でも同じキーにする。 */
+export async function push(token: string, to: string, text: string, budget?: Take, eventKeys?: string[]): Promise<boolean> {
+  return send(token, "push", { to, messages: [{ type: "text", text }] }, budget, eventKeys);
 }
 
-async function send(token: string, kind: "reply" | "push", body: unknown, budget?: Take): Promise<boolean> {
+// SHA-256 から UUIDv8 を作る。LINE にはイベント ID 自体は送らない。
+async function pushKey(body: string, keys: string[]): Promise<string> {
+  const input = JSON.stringify([body, [...keys].sort()]);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(input)));
+  hash[6] = (hash[6]! & 0x0f) | 0x80;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const h = Array.from(hash.subarray(0, 16), (n) => n.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+async function send(token: string, kind: "reply" | "push", body: unknown, budget?: Take, eventKeys?: string[]): Promise<boolean> {
   try {
+    const payload = JSON.stringify(body);
+    const headers: Record<string, string> = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+    // reply はリトライキー非対応。push のみ、初回と再送で同じ UUID を使う。
+    if (kind === "push") headers["X-Line-Retry-Key"] = eventKeys ? await pushKey(payload, eventKeys) : crypto.randomUUID();
     const res = await fetchRetry(`https://api.line.me/v2/bot/message/${kind}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify(body),
-    }, { budget });
+      method: "POST", headers, body: payload,
+    }, { budget, retryStatus: kind === "push" ? (status) => status >= 500 : undefined });
+    if (kind === "push" && res.status === 409 && res.headers.get("x-line-accepted-request-id")) return true;
     if (!res.ok) console.error(`line ${kind} failed`, res.status);
     return res.ok;
   } catch {

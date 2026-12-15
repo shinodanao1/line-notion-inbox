@@ -297,6 +297,8 @@ export async function retryPending(env: Env, now = Date.now()): Promise<{ done: 
   all.sort((a, b) => (a.meta?.t ?? 0) - (b.meta?.t ?? 0));
   const budget = new Budget(undefined, Date.now() + CRON_TIME);
   const saved = new Set<string>();
+  // KV は同じキーに毎秒1回まで。失敗回数と通知済みの印をまとめて書く。
+  const failed = new Map<string, Pending>();
 
   for (const { name, meta } of all) {
     if (meta && now - meta.t < LEASE) continue;
@@ -313,7 +315,7 @@ export async function retryPending(env: Env, now = Date.now()): Promise<{ done: 
         console.error("retry failed", errMsg(err));
         if (!isOutOfBudget(err)) p.attempts++;
       }
-      await keep(env, name, p, now);
+      failed.set(name, p);
     } catch (err) {
       console.error("queue failed", errMsg(err)); // KV の失敗で残りと知らせを止めない
     }
@@ -326,15 +328,19 @@ export async function retryPending(env: Env, now = Date.now()): Promise<{ done: 
     const meta = k.meta ?? (await metaOf(env, k.name).catch(() => undefined));
     if (meta && !meta.n && now - meta.f >= DAY) stuck.push(k.name);
   }
-  if (stuck.length > 0) {
-    const sent = await push(env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_ALLOWED_USER_ID, PUSH_STUCK(stuck.length), budget.take);
-    if (sent) {
-      // 送ったあと、ここまでに打ち切られると次の回にもう1通届く（先に「知らせた」と書くと、逆に1通も届かないことがあるため、こちらを選ぶ）
-      for (const name of stuck) {
-        const p = await load(env, name).catch(() => undefined);
-        if (p) await keep(env, name, { ...p, notified: true }, now).catch((err) => console.error("queue failed", errMsg(err)));
-      }
+  const sent = stuck.length > 0 &&
+    await push(env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_ALLOWED_USER_ID, PUSH_STUCK(stuck.length), budget.take, stuck);
+  if (sent) {
+    for (const name of stuck) {
+      // 通信の枠切れで今回試せなかった分も対象。全件のメモをメモリに載せない。
+      const p = failed.get(name) ?? (await load(env, name).catch(() => undefined));
+      if (!p) continue;
+      p.notified = true;
+      if (!failed.has(name)) await keep(env, name, p, now).catch((err) => console.error("queue failed", errMsg(err)));
     }
+  }
+  for (const [name, p] of failed) {
+    await keep(env, name, p, now).catch((err) => console.error("queue failed", errMsg(err)));
   }
 
   return { done: saved.size, left: all.length - saved.size };
