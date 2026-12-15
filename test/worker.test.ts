@@ -16,7 +16,7 @@ import { verifySignature } from "../src/line";
 import { buildPage, chunks } from "../src/notion";
 import { setRetryBaseMs } from "../src/retry";
 import { Budget } from "../src/budget";
-import { allUrls, bodyText, cleanUrl, githubRepo, metaFrom, shortTitle, tidyReadme, xStatusId } from "../src/enrich";
+import { allUrls, bodyText, cleanUrl, fetchLink, githubRepo, metaFrom, shortTitle, tidyReadme, xStatusId } from "../src/enrich";
 
 beforeAll(() => setRetryBaseMs(1));
 
@@ -108,6 +108,7 @@ function mockFetch(
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 const notionOk = (url: string) => (url.endsWith("/query") ? json({ results: [] }) : json({ id: "p" }));
+const textOf = (b: any) => b[b.type].rich_text.map((r: any) => r.text.content).join("");
 const replies = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/reply")).map((c) => (c.body as any).messages[0].text);
 
 afterEach(() => vi.unstubAllGlobals());
@@ -191,6 +192,26 @@ describe("Worker の入口", () => {
         quote: { rich_text: [{ type: "text", text: { content: expected } }] },
       })]),
     });
+  });
+
+  it.each([1, 2])("リンク先の文字数上限まで残り%d単位なら、絵文字を丸ごと外すか残す", async (room) => {
+    const prefix = (n: number) => "あ".repeat(n - room);
+    const input = (n: number) => prefix(n) + "😀続き";
+    const expected = (n: number) => prefix(n) + (room === 1 ? "…" : "😀…");
+    const html = `<head><title>${input(300)}</title><meta name="author" content="${input(200)}"></head><article>${input(6000)}</article>`;
+    const calls = mockFetch(notionOk, () => new Response(html, { headers: { "content-type": "text/html" } }));
+    expect(await fetchLink("https://example.com/a")).toMatchObject({
+      title: expected(300), author: expected(200), text: expected(6000),
+    });
+    expect(shortTitle(input(60), 60)).toBe(expected(60));
+
+    const { ctx: c, tasks } = ctx();
+    const res = await worker.fetch(await post(JSON.stringify({ events: [textEvent()] })), makeEnv(), c);
+    expect(res.status).toBe(200);
+    await Promise.all(tasks);
+    const page = calls.find((call) => call.url.endsWith("/pages"))?.body as any;
+    expect(page.children.filter((b: any) => b.type === "quote").map(textOf).join("")).toBe(expected(6000));
+    expect(page.children.map(textOf).join("\n")).toContain(`サイト: ${expected(200)}\n`);
   });
 
   it("疎通確認（events が空）は 200 で何もしない", async () => {
@@ -545,7 +566,12 @@ describe("リンク先の中身", () => {
     author_url: "https://x.com/alice",
     html: '<blockquote class="twitter-tweet"><p lang="ja" dir="ltr">Claude の使い方&amp;コツ<br>2行目 <a href="https://t.co/x">https://t.co/x</a></p>&mdash; Alice (@alice) <a href="https://x.com/alice/status/123?ref_src=twsrc%5Etfw">November 25, 2026</a></blockquote>',
   };
-  const textOf = (b: any) => b[b.type].rich_text.map((r: any) => r.text.content).join("");
+
+  it.each(["<article>", ""])("本文の読み取り上限でも絵文字を半分だけ残さない: %s", (tag) => {
+    const prefix = "a".repeat(119_999 - tag.length);
+    if (tag) expect(bodyText("前" + tag + prefix + "😀")).toBe(prefix);
+    expect(bodyText(tag + prefix + "😀")).toBe(prefix);
+  });
 
   it("X の URL だけのメモは、投稿の本文を取ってタイトルと本文に入れる", async () => {
     const seen: string[] = [];
