@@ -84,9 +84,10 @@ export function githubRepo(url: string): { owner: string; repo: string } | undef
 export function cleanUrl(url: string): string {
   try {
     const u = new URL(url);
+    // s や a は他のサイトでは検索条件などに使われるため、X の投稿でだけ外す。
     if (xStatusId(url)) return `https://x.com${u.pathname}`;
     for (const k of [...u.searchParams.keys()]) {
-      if (/^(utm_|fbclid|gclid|twclid|igsh|igshid|fqnt|cplk|si$|s$|a$|ref_src)/.test(k)) u.searchParams.delete(k);
+      if (/^(utm_|fbclid|gclid|twclid|igsh|igshid|fqnt|cplk|si$|ref_src)/.test(k)) u.searchParams.delete(k);
     }
     u.hash = "";
     return u.toString();

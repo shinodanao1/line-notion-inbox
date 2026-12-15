@@ -566,6 +566,19 @@ describe("リンク先の中身", () => {
     expect(replies(calls)).toEqual([]);
   });
 
+  it("一般サイトでは検索条件 s と a を取得先にも保存先にも残す", async () => {
+    const fetched: string[] = [];
+    const calls = mockFetch(notionOk, (url) => {
+      fetched.push(url);
+      return new Response("<title>検索結果</title>", { headers: { "content-type": "text/html" } });
+    });
+    const text = "https://example.com/?s=cat&utm_source=line&a=7";
+    await handleEvent(textEvent({ message: { id: "m1", type: "text", text } }), makeEnv());
+    const expected = "https://example.com/?s=cat&a=7";
+    expect(fetched).toEqual([expected]);
+    expect((calls[1]?.body as any).properties.URL.url).toBe(expected);
+  });
+
   it("URL の掃除と X の判定", () => {
     expect(cleanUrl("https://x.com/i/status/9?s=20")).toBe("https://x.com/i/status/9");
     expect(cleanUrl("https://www.instagram.com/reel/A/?igsh=abc&fqnt=1")).toBe("https://www.instagram.com/reel/A/");
