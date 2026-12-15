@@ -65,10 +65,26 @@ export async function uploadFile(
   return id;
 }
 
-/** rich_text は1要素2000文字までなので分ける */
+// 末尾にサロゲートペアの前半だけが残る場合、切れ目を1つ手前に移す。
+function safeEnd(text: string, end: number): number {
+  return (text.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
+}
+
+export function safePrefix(text: string, limit: number): string {
+  return text.slice(0, safeEnd(text, limit));
+}
+
+/** rich_text の各要素は UTF-16 で最大2000単位。連結すると元の本文に戻る。 */
 export function chunks(text: string, size = 2000): string[] {
+  if (!Number.isInteger(size) || size < 2 || size > 2000) {
+    throw new RangeError("size must be an integer between 2 and 2000");
+  }
   const out: string[] = [];
-  for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size));
+  for (let start = 0; start < text.length;) {
+    const end = safeEnd(text, Math.min(start + size, text.length));
+    out.push(text.slice(start, end));
+    start = end;
+  }
   return out;
 }
 
@@ -76,14 +92,14 @@ const MAX_BLOCKS = 100;
 
 export function buildPage(databaseId: string, e: InboxEntry): unknown {
   const properties: Record<string, unknown> = {
-    タイトル: { title: [{ text: { content: e.title.slice(0, 100) } }] },
+    タイトル: { title: [{ text: { content: safePrefix(e.title, 100) } }] },
     種類: { select: { name: e.kind } },
     // 受信は未整理で保存し、済チェック・依頼文は Notion 側で管理する。
     状態: { select: { name: "未整理" } },
     受信日時: { date: { start: e.receivedAt } },
     イベントID: { rich_text: [{ text: { content: e.eventId } }] },
   };
-  if (e.url) properties.URL = { url: e.url.slice(0, 2000) };
+  if (e.url) properties.URL = { url: safePrefix(e.url, 2000) };
   if (e.fileUploadId) {
     properties.添付 = {
       files: [{ type: "file_upload", file_upload: { id: e.fileUploadId }, name: e.fileName ?? "file" }],
@@ -130,7 +146,7 @@ export function linkBlocks(l: LinkInfo, n: number): unknown[] {
     l.date ? `日付: ${l.date}` : undefined,
     `URL: ${l.url}`,
   ].filter(Boolean) as string[];
-  const out: unknown[] = [heading(`${n}. ${name}`.slice(0, 200), 3), block("paragraph", meta.join("\n").slice(0, 2000))];
+  const out: unknown[] = [heading(safePrefix(`${n}. ${name}`, 200), 3), block("paragraph", safePrefix(meta.join("\n"), 2000))];
   if (l.text) for (const part of chunks(l.text)) out.push(block("quote", part));
   if (l.error) out.push(block("paragraph", `（中身は取れませんでした: ${l.error}）`));
   return out;

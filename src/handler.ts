@@ -14,7 +14,7 @@
 import { Budget, isOutOfBudget } from "./budget";
 import { allUrls, enrichLinks, type LinkInfo, withoutUrls } from "./enrich";
 import { getContent, push, reply } from "./line";
-import { CREATE_UNKNOWN, createEntry, existsByEventId, type InboxEntry, type InboxKind, uploadFile } from "./notion";
+import { CREATE_UNKNOWN, createEntry, existsByEventId, type InboxEntry, type InboxKind, safePrefix, uploadFile } from "./notion";
 
 export type Env = {
   LINE_CHANNEL_SECRET: string;
@@ -77,7 +77,7 @@ export function isAllowed(ev: LineEvent, allowedUserId: string): boolean {
 
 function titleFrom(text: string, fallback: string): string {
   const line = text.split("\n").find((l) => l.trim() !== "")?.trim();
-  return line ? line.slice(0, 100) : fallback;
+  return line ? safePrefix(line, 100) : fallback;
 }
 
 /** URL だけのメモは、リンク先の中身からタイトルを作る（一覧で何のメモか分かるように） */
@@ -92,7 +92,7 @@ export function titleOf(text: string, links: LinkInfo[]): string {
     .find((s) => s);
   if (!head) return titleFrom(text, "（空のメモ）");
   const who = l.source === "X" && l.author ? `${l.author.split(" ").pop()}: ` : "";
-  return `${who}${head}`.slice(0, 100);
+  return safePrefix(`${who}${head}`, 100);
 }
 
 const MAX_UPLOAD = 5 * 1024 * 1024; // Notion 無料プランの1ファイル上限

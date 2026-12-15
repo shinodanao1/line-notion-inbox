@@ -462,6 +462,82 @@ describe("小物", () => {
   });
 });
 
+describe("Notion の本文分割", () => {
+  it("空文字ではブロックを増やさない", () => {
+    expect(chunks("")).toEqual([]);
+  });
+
+  it("ペアが収まらない長さや不正な上限は拒否する", () => {
+    for (const size of [-1, 0, 1, 2.5, NaN, Infinity, 2001]) {
+      expect(() => chunks("🙂", size)).toThrow(RangeError);
+    }
+  });
+
+  it("通常のメモとリンクから作るタイトルでも100単位をまたぐ絵文字を残さない", () => {
+    const prefix = "あ".repeat(99);
+    const title = prefix + "🙂";
+    const url = "https://example.com/";
+    expect(titleOf(title, [])).toBe(prefix);
+    expect(titleOf(url, [{ url, source: "Web", title }])).toBe(prefix);
+    expect(titleOf("あ".repeat(98) + "🙂続き", [])).toBe("あ".repeat(98) + "🙂");
+  });
+
+  it("Notion のタイトル・URL・リンク見出し・出典の切り詰めもペアを分断しない", () => {
+    const url = "https://example.com/".padEnd(1999, "a");
+    const label = "出典: Web\nURL: ";
+    const link = "https://example.com/".padEnd(1999 - label.length, "b");
+    const page = buildPage("db", {
+      title: "字".repeat(99) + "🙂", text: "", url: url + "🙂", kind: "テキスト",
+      eventId: "e", receivedAt: "2026-12-02T00:00:00.000Z",
+      links: [{ url: link + "🙂", source: "Web", title: "字".repeat(196) + "🙂" }],
+    });
+    expect(page).toMatchObject({
+      properties: { タイトル: { title: [{ text: { content: "字".repeat(99) } }] }, URL: { url } },
+      children: [
+        expect.anything(),
+        expect.anything(),
+        { heading_3: { rich_text: [{ text: { content: "1. " + "字".repeat(196) } }] } },
+        { paragraph: { rich_text: [{ text: { content: label + link } }] } },
+      ],
+    });
+  });
+
+  it("絵文字が境界をまたぐときだけ次の要素へ送る", () => {
+    const prefix = "a".repeat(1999);
+    expect(chunks(prefix + "🙂")).toEqual([prefix, "🙂"]);
+    const exact = "a".repeat(1998) + "🙂";
+    expect(chunks(exact + "次")).toEqual([exact, "次"]);
+  });
+
+  it("日本語と絵文字が何度も境界をまたいでも、各要素は単独で有効な文字列になる", () => {
+    const input = "あ🙂".repeat(2001);
+    const parts = chunks(input);
+    expect(parts.join("")).toBe(input);
+    for (const part of parts) {
+      expect(part.length).toBeGreaterThan(0);
+      expect(part.length).toBeLessThanOrEqual(2000);
+      expect(part).not.toMatch(/[\uD800-\uDFFF]/u);
+    }
+    expect(chunks("あ🙂い", 2)).toEqual(["あ", "🙂", "い"]);
+  });
+
+  it("メモ本文とリンク先の引用の両方で絵文字を分断しない", () => {
+    const prefix = "字".repeat(1999);
+    const text = prefix + "🙂";
+    const page = buildPage("db", {
+      title: "見本", text, kind: "テキスト", eventId: "e", receivedAt: "2026-12-02T00:00:00.000Z",
+      links: [{ url: "https://example.com/", source: "Web", text }],
+    }) as { children: unknown[] };
+    const content = (value: string) => ({ rich_text: [{ type: "text", text: { content: value } }] });
+    for (const type of ["paragraph", "quote"]) {
+      expect(page.children).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type, [type]: content(prefix) }),
+        expect.objectContaining({ type, [type]: content("🙂") }),
+      ]));
+    }
+  });
+});
+
 describe("リンク先の中身", () => {
   const oembed = {
     url: "https://x.com/alice/status/123",
