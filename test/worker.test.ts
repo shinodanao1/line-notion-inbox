@@ -16,7 +16,7 @@ import { verifySignature } from "../src/line";
 import { buildPage, chunks } from "../src/notion";
 import { setRetryBaseMs } from "../src/retry";
 import { Budget } from "../src/budget";
-import { allUrls, bodyText, cleanUrl, githubRepo, metaFrom, shortTitle, tidyReadme, xStatusId } from "../src/enrich";
+import { allUrls, bodyText, cleanUrl, fetchLink, githubRepo, metaFrom, shortTitle, tidyReadme, xStatusId } from "../src/enrich";
 
 beforeAll(() => setRetryBaseMs(1));
 
@@ -108,6 +108,7 @@ function mockFetch(
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 const notionOk = (url: string) => (url.endsWith("/query") ? json({ results: [] }) : json({ id: "p" }));
+const textOf = (b: any) => b[b.type].rich_text.map((r: any) => r.text.content).join("");
 const replies = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/reply")).map((c) => (c.body as any).messages[0].text);
 
 afterEach(() => vi.unstubAllGlobals());
@@ -172,6 +173,45 @@ describe("Worker の入口", () => {
       "https://api.notion.com/v1/databases/db1/query",
       "https://api.notion.com/v1/pages",
     ]);
+  });
+
+  it.each([
+    ["", "短い記事の本文"],
+    ['<meta name="description" content="   ">', "短い記事の本文"],
+    ['<meta name="description" content="記事の説明">', "記事の説明"],
+  ])("短い記事は説明がないときも本文を保存する: %s", async (meta, expected) => {
+    const html = `<html><head>${meta}</head><body><article>短い記事の本文</article></body></html>`;
+    const calls = mockFetch(notionOk, () => new Response(html, { headers: { "content-type": "text/html" } }));
+    const { ctx: c, tasks } = ctx();
+    const res = await worker.fetch(await post(JSON.stringify({ events: [textEvent()] })), makeEnv(), c);
+    expect(res.status).toBe(200);
+    await Promise.all(tasks);
+    const page = calls.find((call) => call.url.endsWith("/pages"))?.body;
+    expect(page).toMatchObject({
+      children: expect.arrayContaining([expect.objectContaining({
+        quote: { rich_text: [{ type: "text", text: { content: expected } }] },
+      })]),
+    });
+  });
+
+  it.each([1, 2])("リンク先の文字数上限まで残り%d単位なら、絵文字を丸ごと外すか残す", async (room) => {
+    const prefix = (n: number) => "あ".repeat(n - room);
+    const input = (n: number) => prefix(n) + "😀続き";
+    const expected = (n: number) => prefix(n) + (room === 1 ? "…" : "😀…");
+    const html = `<head><title>${input(300)}</title><meta name="author" content="${input(200)}"></head><article>${input(6000)}</article>`;
+    const calls = mockFetch(notionOk, () => new Response(html, { headers: { "content-type": "text/html" } }));
+    expect(await fetchLink("https://example.com/a")).toMatchObject({
+      title: expected(300), author: expected(200), text: expected(6000),
+    });
+    expect(shortTitle(input(60), 60)).toBe(expected(60));
+
+    const { ctx: c, tasks } = ctx();
+    const res = await worker.fetch(await post(JSON.stringify({ events: [textEvent()] })), makeEnv(), c);
+    expect(res.status).toBe(200);
+    await Promise.all(tasks);
+    const page = calls.find((call) => call.url.endsWith("/pages"))?.body as any;
+    expect(page.children.filter((b: any) => b.type === "quote").map(textOf).join("")).toBe(expected(6000));
+    expect(page.children.map(textOf).join("\n")).toContain(`サイト: ${expected(200)}\n`);
   });
 
   it("疎通確認（events が空）は 200 で何もしない", async () => {
@@ -308,6 +348,100 @@ describe("定期のやり直し", () => {
     env.kv.m.set(`pending:${id}`, JSON.stringify({ event, firstFailedAt, attempts: 1, notified }));
   };
 
+  it("通知が必要な回も、試行回数と通知済みを同じキーに1回だけ書く", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const put = vi.spyOn(env.kv, "put");
+    const calls = mockFetch((url) => url.includes("notion") ? json({}, 401) : json({}));
+    const tasks: Promise<unknown>[] = [];
+    await worker.scheduled({} as ScheduledController, env, {
+      waitUntil: (p: Promise<unknown>) => tasks.push(p),
+    } as unknown as ExecutionContext);
+    await Promise.all(tasks);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(env.kv.m.get("pending:old")!)).toMatchObject({ attempts: 2, notified: true });
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+    await retryPending(env, now + 1800_000);
+    expect(calls.filter((c) => c.url.endsWith("/push"))).toHaveLength(1);
+  });
+
+  it("受理後に通信が切れたプッシュは同じキーで再試行し、受理済み409ならそこで止める", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/push")) return json({}, 401);
+      keys.push(new Headers(init.headers).get("X-Line-Retry-Key"));
+      if (keys.length === 1) throw new TypeError("network");
+      return new Response(null, { status: 409, headers: { "x-line-accepted-request-id": "accepted" } });
+    });
+    await retryPending(env, now);
+    await retryPending(env, now + 1800_000);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    expect(keys[1]).toBe(keys[0]);
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+  });
+
+  it("受理の証拠のない409や429では通知済みにしない。同じ対象だけ次回も同じキーを使う", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/push")) return json({}, 401);
+      keys.push(new Headers(init.headers).get("X-Line-Retry-Key"));
+      return json({}, [409, 429, 200][keys.length - 1]);
+    });
+    await retryPending(env, now);
+    expect(env.kv.meta.get("pending:old")).not.toHaveProperty("n");
+    await retryPending(env, now + 1800_000);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    pending(env, "another", now - 26 * 3600_000);
+    await retryPending(env, now + 3600_000);
+    expect(keys).toHaveLength(3);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+  });
+
+  it("プッシュ成功後のKV障害でも次回は同じキー。500の再送も同じキーを使う", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    pending(env, "old", now - 25 * 3600_000);
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/push")) return json({}, 401);
+      keys.push(new Headers(init.headers).get("X-Line-Retry-Key"));
+      if (keys.length === 1) return json({}, 500);
+      if (keys.length === 2) return json({});
+      return new Response(null, { status: 409, headers: { "x-line-accepted-request-id": "accepted" } });
+    });
+    env.kv.failPut = true;
+    await retryPending(env, now);
+    env.kv.failPut = false;
+    await retryPending(env, now + 1800_000);
+    await retryPending(env, now + 3600_000);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBeTruthy();
+    expect(new Set(keys).size).toBe(1);
+    expect(env.kv.meta.get("pending:old")).toMatchObject({ n: 1 });
+  });
+
+  it("応答メッセージにはプッシュ専用のキーを付けない", async () => {
+    const headers: Headers[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/reply")) return json({}, 401);
+      headers.push(new Headers(init.headers));
+      return json({});
+    });
+    await handleEvent(textEvent(), makeEnv());
+    expect(headers).toHaveLength(1);
+    expect(headers[0]?.has("X-Line-Retry-Key")).toBe(false);
+  });
+
   it("入れば KV から消す。知らせは送らない", async () => {
     const calls = mockFetch(notionOk);
     const env = makeEnv();
@@ -349,6 +483,82 @@ describe("小物", () => {
   });
 });
 
+describe("Notion の本文分割", () => {
+  it("空文字ではブロックを増やさない", () => {
+    expect(chunks("")).toEqual([]);
+  });
+
+  it("ペアが収まらない長さや不正な上限は拒否する", () => {
+    for (const size of [-1, 0, 1, 2.5, NaN, Infinity, 2001]) {
+      expect(() => chunks("🙂", size)).toThrow(RangeError);
+    }
+  });
+
+  it("通常のメモとリンクから作るタイトルでも100単位をまたぐ絵文字を残さない", () => {
+    const prefix = "あ".repeat(99);
+    const title = prefix + "🙂";
+    const url = "https://example.com/";
+    expect(titleOf(title, [])).toBe(prefix);
+    expect(titleOf(url, [{ url, source: "Web", title }])).toBe(prefix);
+    expect(titleOf("あ".repeat(98) + "🙂続き", [])).toBe("あ".repeat(98) + "🙂");
+  });
+
+  it("Notion のタイトル・URL・リンク見出し・出典の切り詰めもペアを分断しない", () => {
+    const url = "https://example.com/".padEnd(1999, "a");
+    const label = "出典: Web\nURL: ";
+    const link = "https://example.com/".padEnd(1999 - label.length, "b");
+    const page = buildPage("db", {
+      title: "字".repeat(99) + "🙂", text: "", url: url + "🙂", kind: "テキスト",
+      eventId: "e", receivedAt: "2026-12-02T00:00:00.000Z",
+      links: [{ url: link + "🙂", source: "Web", title: "字".repeat(196) + "🙂" }],
+    });
+    expect(page).toMatchObject({
+      properties: { タイトル: { title: [{ text: { content: "字".repeat(99) } }] }, URL: { url } },
+      children: [
+        expect.anything(),
+        expect.anything(),
+        { heading_3: { rich_text: [{ text: { content: "1. " + "字".repeat(196) } }] } },
+        { paragraph: { rich_text: [{ text: { content: label + link } }] } },
+      ],
+    });
+  });
+
+  it("絵文字が境界をまたぐときだけ次の要素へ送る", () => {
+    const prefix = "a".repeat(1999);
+    expect(chunks(prefix + "🙂")).toEqual([prefix, "🙂"]);
+    const exact = "a".repeat(1998) + "🙂";
+    expect(chunks(exact + "次")).toEqual([exact, "次"]);
+  });
+
+  it("日本語と絵文字が何度も境界をまたいでも、各要素は単独で有効な文字列になる", () => {
+    const input = "あ🙂".repeat(2001);
+    const parts = chunks(input);
+    expect(parts.join("")).toBe(input);
+    for (const part of parts) {
+      expect(part.length).toBeGreaterThan(0);
+      expect(part.length).toBeLessThanOrEqual(2000);
+      expect(part).not.toMatch(/[\uD800-\uDFFF]/u);
+    }
+    expect(chunks("あ🙂い", 2)).toEqual(["あ", "🙂", "い"]);
+  });
+
+  it("メモ本文とリンク先の引用の両方で絵文字を分断しない", () => {
+    const prefix = "字".repeat(1999);
+    const text = prefix + "🙂";
+    const page = buildPage("db", {
+      title: "見本", text, kind: "テキスト", eventId: "e", receivedAt: "2026-12-02T00:00:00.000Z",
+      links: [{ url: "https://example.com/", source: "Web", text }],
+    }) as { children: unknown[] };
+    const content = (value: string) => ({ rich_text: [{ type: "text", text: { content: value } }] });
+    for (const type of ["paragraph", "quote"]) {
+      expect(page.children).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type, [type]: content(prefix) }),
+        expect.objectContaining({ type, [type]: content("🙂") }),
+      ]));
+    }
+  });
+});
+
 describe("リンク先の中身", () => {
   const oembed = {
     url: "https://x.com/alice/status/123",
@@ -356,7 +566,12 @@ describe("リンク先の中身", () => {
     author_url: "https://x.com/alice",
     html: '<blockquote class="twitter-tweet"><p lang="ja" dir="ltr">Claude の使い方&amp;コツ<br>2行目 <a href="https://t.co/x">https://t.co/x</a></p>&mdash; Alice (@alice) <a href="https://x.com/alice/status/123?ref_src=twsrc%5Etfw">November 25, 2026</a></blockquote>',
   };
-  const textOf = (b: any) => b[b.type].rich_text.map((r: any) => r.text.content).join("");
+
+  it.each(["<article>", ""])("本文の読み取り上限でも絵文字を半分だけ残さない: %s", (tag) => {
+    const prefix = "a".repeat(119_999 - tag.length);
+    if (tag) expect(bodyText("前" + tag + prefix + "😀")).toBe(prefix);
+    expect(bodyText(tag + prefix + "😀")).toBe(prefix);
+  });
 
   it("X の URL だけのメモは、投稿の本文を取ってタイトルと本文に入れる", async () => {
     const seen: string[] = [];
@@ -451,6 +666,19 @@ describe("リンク先の中身", () => {
     const blocks = page.children.map((b: any) => textOf(b));
     expect(blocks).toContain("（中身は取れませんでした: 取れなかった）");
     expect(replies(calls)).toEqual([]);
+  });
+
+  it("一般サイトでは検索条件 s と a を取得先にも保存先にも残す", async () => {
+    const fetched: string[] = [];
+    const calls = mockFetch(notionOk, (url) => {
+      fetched.push(url);
+      return new Response("<title>検索結果</title>", { headers: { "content-type": "text/html" } });
+    });
+    const text = "https://example.com/?s=cat&utm_source=line&a=7";
+    await handleEvent(textEvent({ message: { id: "m1", type: "text", text } }), makeEnv());
+    const expected = "https://example.com/?s=cat&a=7";
+    expect(fetched).toEqual([expected]);
+    expect((calls[1]?.body as any).properties.URL.url).toBe(expected);
   });
 
   it("URL の掃除と X の判定", () => {

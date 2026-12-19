@@ -84,9 +84,10 @@ export function githubRepo(url: string): { owner: string; repo: string } | undef
 export function cleanUrl(url: string): string {
   try {
     const u = new URL(url);
+    // s や a は他のサイトでは検索条件などに使われるため、X の投稿でだけ外す。
     if (xStatusId(url)) return `https://x.com${u.pathname}`;
     for (const k of [...u.searchParams.keys()]) {
-      if (/^(utm_|fbclid|gclid|twclid|igsh|igshid|fqnt|cplk|si$|s$|a$|ref_src)/.test(k)) u.searchParams.delete(k);
+      if (/^(utm_|fbclid|gclid|twclid|igsh|igshid|fqnt|cplk|si$|ref_src)/.test(k)) u.searchParams.delete(k);
     }
     u.hash = "";
     return u.toString();
@@ -121,11 +122,16 @@ function htmlToText(html: string): string {
     .trim();
 }
 
+// start は先頭かタグの開始位置。末尾だけがサロゲートペアの途中になり得る。
+function safeSlice(text: string, start: number, end: number): string {
+  return text.slice(start, (text.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end);
+}
+
 /** 見出し用に短くする。英語は単語の途中で切らない */
 export function shortTitle(s: string, n: number): string {
   const t = s.trim();
   if (t.length <= n) return t;
-  const cut = t.slice(0, n);
+  const cut = safeSlice(t, 0, n);
   const sp = cut.search(/\s\S*$/);
   return `${(sp > n / 2 ? cut.slice(0, sp) : cut).replace(/[\s,.;:、。—-]+$/, "")}…`;
 }
@@ -133,7 +139,7 @@ export function shortTitle(s: string, n: number): string {
 function clip(s: string | undefined, n = MAX_TEXT): string | undefined {
   if (!s) return undefined;
   const t = s.trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t || undefined;
+  return t.length > n ? `${safeSlice(t, 0, n)}…` : t || undefined;
 }
 
 // LINE・Notion の API（メモの中身と鍵を扱う先）には、ここからは何も送らない
@@ -319,11 +325,11 @@ export function bodyText(html: string): string {
   const pick = (tag: string) => {
     const start = html.search(new RegExp(`<${tag}[\\s>]`, "i"));
     if (start < 0) return undefined;
-    const part = html.slice(start, start + 120_000);
+    const part = safeSlice(html, start, start + 120_000);
     const end = part.toLowerCase().lastIndexOf(`</${tag}>`);
     return end > 0 ? part.slice(0, end) : part;
   };
-  const part = pick("article") ?? pick("main") ?? pick("body") ?? html.slice(0, 120_000);
+  const part = pick("article") ?? pick("main") ?? pick("body") ?? safeSlice(html, 0, 120_000);
   const cleaned = part
     .replace(/<(script|style|noscript|svg|nav|header|footer|aside|form|iframe|template|button|select)\b[\s\S]*?<\/\1>/gi, " ")
     .replace(TAG_LINK, " ");
@@ -346,7 +352,8 @@ async function getWeb(url: string, o: EnrichOptions): Promise<LinkInfo> {
   const desc = m["og:description"] ?? m["twitter:description"] ?? m.description;
   const body = bodyText(html);
   // 本文がそれなりにあれば本文、無ければ（JavaScript で描くページなど）説明文
-  const text = body.length >= 200 ? body : desc;
+  // 説明のない短い記事も、読み取れた本文は残す。
+  const text = body.length >= 200 ? body : desc?.trim() || body;
   if (!title && !text) return { url, source: "Web", error: "タイトルも本文も無い（ログインが要るページなど）" };
   return {
     url,
